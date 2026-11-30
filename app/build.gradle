@@ -3,13 +3,25 @@ apply plugin: 'com.android.application'
 android {
     namespace 'com.ra.hook'
     compileSdk 34
+    ndkVersion '26.1.10909125'
 
     defaultConfig {
         applicationId "com.ra.hook"
         minSdk 24
         targetSdk 34
-        versionCode 3
-        versionName "2.0"
+        versionCode 4
+        versionName "3.0"
+
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags ''
+                arguments '-DANDROID_STL=c++_shared'
+            }
+        }
     }
 
     signingConfigs {
@@ -32,6 +44,13 @@ android {
         release {
             minifyEnabled false
             signingConfig signingConfigs.fixed
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
         }
     }
 
