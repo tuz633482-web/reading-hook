@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.BroadcastReceiver;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaPlayer;
@@ -115,6 +117,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                                 APP = (Application) param.thisObject;
                                 log("Application.onCreate, ctx ready");
                                 registerReceiver();
+                                loadNative();
                             } catch (Throwable t) {
                                 log("app hook err " + t);
                             }
@@ -123,6 +126,23 @@ public class HookEntry implements IXposedHookLoadPackage {
             log("hook Application.onCreate OK");
         } catch (Throwable t) {
             log("hook Application FAIL: " + t);
+        }
+    }
+    /* ---------------- 原生库 ---------------- */
+
+    private static boolean nativeLoaded;
+
+    private void loadNative() {
+        if (nativeLoaded) return;
+        try {
+            PackageManager pm = APP.getPackageManager();
+            ApplicationInfo ai = pm.getApplicationInfo("com.ra.hook", 0);
+            String path = ai.nativeLibraryDir + "/librahook.so";
+            System.load(path);
+            nativeLoaded = true;
+            log("NATIVE loaded " + path + " ping=" + Native.ping());
+        } catch (Throwable t) {
+            log("NATIVE load FAIL: " + t);
         }
     }
 
