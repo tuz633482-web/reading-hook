@@ -1,0 +1,34 @@
+name: 构建挂钩
+
+在……之上:
+推:
+分支机构: [主要的]
+workflow_dispatch:
+
+权限:
+内容: 写
+
+招聘:
+建立:
+run-on: Ubuntu-最新
+步骤:
+      - uses: 操作/结帐@v4
+      - uses: 操作/设置-Java@v4
+和……一起:
+分布: temurin
+java版: '17'
+      -gradle/操作/设置-gradle@v4uses: gradle/操作/设置-gradle@v4
+和……一起:
+gradle-version: '8.7'
+      - 姓名: 构建调试安装包
+跑: 梯度组件调试-no-daemon-stacktrace
+      - uses: 操作/上载工件@v4
+和……一起:
+姓名: 拉胡克-apk
+路径: app/build/outputs/apk/debug/*.apk
+      - 姓名: 发布发布
+uses: softprops/action-gh-release@v2
+和……一起:
+tag_name: v1.${{github.run_number}}
+姓名: RAHook v1.${{github.run_number}}
+文件: app/build/outputs/apk/debug/*.apk
