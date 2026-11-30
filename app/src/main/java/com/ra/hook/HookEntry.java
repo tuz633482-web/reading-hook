@@ -2,16 +2,26 @@ package com.ra.hook;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.BroadcastReceiver;
+import android.media.AudioManager;
 import android.media.AudioRecord;
+import android.media.MediaPlayer;
 import android.os.Handler;
 import android.os.Looper;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -20,14 +30,26 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * 智学网 hook 验证模块 v1
+ * 智学网英语听说专练 hook 模块 v2
+ * <p>
  * 1) 进程内读 View 树（不需要无障碍 / 不需要前台可见）
- * 2) hook AudioRecord.startRecording / read（后台朗读的前提）
+ * 2) 后台点击：直接对 View 调 performClick()
+ * 3) 后台朗读：系统 TTS 合成英文语音 → MediaPlayer 播放（麦克风采集）
+ * 4) 指令通道：注册广播 com.ra.hook.CMD，从 adb am broadcast 下发
+ * <p>
+ * 指令（adb shell am broadcast -a com.ra.hook.CMD --es cmd "xxx"）：
+ * state              打印关键控件状态
+ * dump               打印整棵 View 树
+ * click:&lt;id&gt;         按资源 id 名称点击
+ * clicktext:&lt;文本&gt;   按文本点击
+ * tts:&lt;英文文本&gt;     合成并播放
+ * stop               停止播放
  */
 public class HookEntry implements IXposedHookLoadPackage {
 
     private static final String TAG = "RAHook";
     private static final String TARGET = "com.iflytek.elpmobile.smartlearning";
+    private static final String ACTION = "com.ra.hook.CMD";
 
     private static final List<Activity> ACTS = new ArrayList<>();
     private static Handler MAIN;
@@ -39,9 +61,13 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
         return MAIN;
     }
-    private static int dumpRound = 0;
-    private static boolean dumpStarted = false;
-    private static int readCount = 0;
+
+    private static Context APP;
+    private static BroadcastReceiver receiver;
+    private static TextToSpeech tts;
+    private static boolean ttsReady;
+    private static String pendingText;
+    private static MediaPlayer player;
 
     private static void log(String s) {
         Log.i(TAG, s);
@@ -57,10 +83,11 @@ public class HookEntry implements IXposedHookLoadPackage {
         log("==== loaded into " + lp.packageName + " proc=" + lp.processName);
 
         hookAudioRecord();
+        hookApplication();
         hookActivity();
     }
 
-    /* ---------------- AudioRecord ---------------- */
+    /* ---------------- AudioRecord（诊断用，智学网实际走原生录音） ---------------- */
 
     private void hookAudioRecord() {
         try {
@@ -74,23 +101,80 @@ public class HookEntry implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             log("hook startRecording FAIL: " + t);
         }
+    }
 
+    /* ---------------- Application / 广播通道 ---------------- */
+
+    private void hookApplication() {
         try {
-            XposedBridge.hookAllMethods(AudioRecord.class, "read", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (readCount < 12) {
-                        readCount++;
-                        log("AudioRecord.read -> " + param.getResult() + " (call #" + readCount + ")");
-                    } else if (readCount == 12) {
-                        readCount++;
-                        log("AudioRecord.read STREAMING *");
-                    }
-                }
-            });
-            log("hook AudioRecord.read OK");
+            XposedHelpers.findAndHookMethod(Application.class, "onCreate",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                APP = (Application) param.thisObject;
+                                log("Application.onCreate, ctx ready");
+                                registerReceiver();
+                            } catch (Throwable t) {
+                                log("app hook err " + t);
+                            }
+                        }
+                    });
+            log("hook Application.onCreate OK");
         } catch (Throwable t) {
-            log("hook AudioRecord.read FAIL: " + t);
+            log("hook Application FAIL: " + t);
+        }
+    }
+
+    private void registerReceiver() {
+        if (receiver != null || APP == null) return;
+        receiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String cmd = intent.getStringExtra("cmd");
+                if (cmd == null) return;
+                log("CMD <<" + cmd + ">>");
+                dispatch(cmd);
+            }
+        };
+        IntentFilter f = new IntentFilter(ACTION);
+        try {
+            APP.registerReceiver(receiver, f, Context.RECEIVER_EXPORTED);
+        } catch (Throwable t) {
+            APP.registerReceiver(receiver, f);
+        }
+        log("broadcast receiver registered on " + ACTION);
+    }
+
+    private void dispatch(final String cmd) {
+        Runnable r = new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (cmd.equals("dump")) {
+                        dumpAll();
+                    } else if (cmd.equals("state")) {
+                        logState();
+                    } else if (cmd.startsWith("click:")) {
+                        doClickId(cmd.substring(6).trim());
+                    } else if (cmd.startsWith("clicktext:")) {
+                        doClickText(cmd.substring(10).trim());
+                    } else if (cmd.startsWith("tts:")) {
+                        speak(cmd.substring(4).trim());
+                    } else if (cmd.equals("stop")) {
+                        stopPlay();
+                    } else {
+                        log("unknown cmd: " + cmd);
+                    }
+                } catch (Throwable t) {
+                    log("cmd error: " + t);
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            r.run();
+        } else {
+            main().post(r);
         }
     }
 
@@ -106,8 +190,14 @@ public class HookEntry implements IXposedHookLoadPackage {
                             synchronized (ACTS) {
                                 if (!ACTS.contains(a)) ACTS.add(a);
                             }
+                            if (APP == null) {
+                                try {
+                                    APP = a.getApplicationContext();
+                                    registerReceiver();
+                                } catch (Throwable ignored) {
+                                }
+                            }
                             log("onResume: " + a.getClass().getName());
-                            startDumpLoop();
                         }
                     });
             log("hook Activity.onResume OK");
@@ -116,54 +206,254 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
     }
 
-    private void startDumpLoop() {
-        if (dumpStarted) return;
-        dumpStarted = true;
-        main().postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                dumpRound++;
+    private static List<Activity> snapshot() {
+        synchronized (ACTS) {
+            return new ArrayList<>(ACTS);
+        }
+    }
+
+    /* ---------------- 点击 ---------------- */
+
+    private View findById(Activity act, String wantId) {
+        View decor = act.getWindow() == null ? null : act.getWindow().getDecorView();
+        if (decor == null) return null;
+        return findByIdIn(decor, wantId, act);
+    }
+
+    private View findByIdIn(View v, String wantId, Activity act) {
+        try {
+            int id = v.getId();
+            if (id != View.NO_ID) {
+                String name;
                 try {
-                    dumpAll();
+                    name = act.getResources().getResourceEntryName(id);
                 } catch (Throwable t) {
-                    log("dump error: " + t);
+                    name = "";
                 }
-                if (dumpRound < 40) {
-                    main().postDelayed(this, 5000);
+                if (wantId.equals(name)) return v;
+            }
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View r = findByIdIn(g.getChildAt(i), wantId, act);
+                    if (r != null) return r;
                 }
             }
-        }, 1500);
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private View findByTextIn(View v, String want, Activity act) {
+        try {
+            if (v instanceof TextView) {
+                CharSequence cs = ((TextView) v).getText();
+                if (cs != null) {
+                    String t = cs.toString().trim();
+                    if (t.equals(want) || t.contains(want)) return v;
+                }
+            }
+            CharSequence cd = v.getContentDescription();
+            if (cd != null && cd.toString().contains(want)) return v;
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View r = findByTextIn(g.getChildAt(i), want, act);
+                    if (r != null) return r;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean clickUp(View v) {
+        for (int i = 0; i < 6 && v != null; i++) {
+            if (v.isClickable() && v.getVisibility() == View.VISIBLE) {
+                return v.performClick();
+            }
+            if (!(v.getParent() instanceof View)) break;
+            v = (View) v.getParent();
+        }
+        return false;
+    }
+
+    private void doClickId(String idName) {
+        for (Activity a : snapshot()) {
+            View v = findById(a, idName);
+            if (v != null) {
+                boolean ok = clickUp(v);
+                log("CLICK id=" + idName + " ok=" + ok + " act=" + a.getClass().getSimpleName());
+                return;
+            }
+        }
+        log("CLICK id=" + idName + " NOT FOUND");
+    }
+
+    private void doClickText(String text) {
+        for (Activity a : snapshot()) {
+            View decor = a.getWindow() == null ? null : a.getWindow().getDecorView();
+            if (decor == null) continue;
+            View v = findByTextIn(decor, text, a);
+            if (v != null) {
+                boolean ok = clickUp(v);
+                log("CLICK text=" + text + " ok=" + ok + " act=" + a.getClass().getSimpleName());
+                return;
+            }
+        }
+        log("CLICK text=" + text + " NOT FOUND");
+    }
+
+    /* ---------------- TTS 播放 ---------------- */
+
+    private void ensureTts() {
+        if (tts != null) return;
+        if (APP == null) {
+            log("tts: app context null");
+            return;
+        }
+        tts = new TextToSpeech(APP, new TextToSpeech.OnInitListener() {
+            @Override
+            public void onInit(int status) {
+                if (status == TextToSpeech.SUCCESS) {
+                    int r = tts.setLanguage(Locale.US);
+                    ttsReady = true;
+                    log("TTS ready lang=" + r + " engine=" + tts.getDefaultEngine());
+                    if (pendingText != null) {
+                        String t = pendingText;
+                        pendingText = null;
+                        synth(t);
+                    }
+                } else {
+                    log("TTS init FAIL status=" + status);
+                }
+            }
+        });
+    }
+
+    private void speak(String text) {
+        if (text.isEmpty()) return;
+        ensureTts();
+        if (!ttsReady) {
+            pendingText = text;
+            log("TTS not ready, queued <<" + text + ">>");
+            return;
+        }
+        synth(text);
+    }
+
+    private void synth(final String text) {
+        try {
+            File f = new File(APP.getCacheDir(), "ra_tts.wav");
+            if (f.exists()) f.delete();
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String id) {
+                }
+
+                @Override
+                public void onDone(String id) {
+                    log("TTS synth done <<" + text + ">>");
+                    playFile(new File(APP.getCacheDir(), "ra_tts.wav"));
+                }
+
+                @Override
+                public void onError(String id) {
+                    log("TTS synth error " + id);
+                }
+            });
+            int r = tts.synthesizeToFile(text, null, f, "ra");
+            log("TTS synth start r=" + r + " <<" + text + ">>");
+        } catch (Throwable t) {
+            log("TTS synth except " + t);
+        }
+    }
+
+    private void playFile(File f) {
+        try {
+            if (!f.exists() || f.length() < 100) {
+                log("play: file missing/short " + f.length());
+                return;
+            }
+            stopPlay();
+            AudioManager am = (AudioManager) APP.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, max, 0);
+                log("volume max=" + max + " cur=" + am.getStreamVolume(AudioManager.STREAM_MUSIC));
+            }
+            player = new MediaPlayer();
+            player.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            player.setDataSource(f.getAbsolutePath());
+            player.prepare();
+            player.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer mp) {
+                    log("PLAY done " + mp.getDuration() + "ms");
+                }
+            });
+            player.start();
+            log("PLAY start " + f.length() + "B " + player.getDuration() + "ms");
+        } catch (Throwable t) {
+            log("play error " + t);
+        }
+    }
+
+    private void stopPlay() {
+        try {
+            if (player != null) {
+                player.stop();
+                player.release();
+                player = null;
+                log("PLAY stopped");
+            }
+        } catch (Throwable t) {
+            log("stop err " + t);
+        }
+    }
+
+    /* ---------------- 状态 / 树 ---------------- */
+
+    private static final String[] KEYS = {
+            "tv_record_tooltip", "iv_record", "tv_evaluate_text", "tv_next_question",
+            "layout_record", "layout_recording", "tv_word", "text_content",
+            "tv_speech_main_word_content", "tv_speech_main_word_qualified",
+            "tv_speech_main_do_word", "tv_speech_main_do_work"
+    };
+
+    private void logState() {
+        List<Activity> snap = snapshot();
+        log("=== STATE activities=" + snap.size());
+        for (Activity a : snap) {
+            View decor = a.getWindow() == null ? null : a.getWindow().getDecorView();
+            if (decor == null) continue;
+            String act = a.getClass().getSimpleName();
+            for (String k : KEYS) {
+                View v = findById(a, k);
+                if (v == null) continue;
+                Object txt = "";
+                if (v instanceof TextView) {
+                    CharSequence cs = ((TextView) v).getText();
+                    txt = cs == null ? "" : cs.toString();
+                }
+                log("S " + act + " " + k + " vis=" + (v.getVisibility() == View.VISIBLE ? "V" : "h")
+                        + " <<" + txt + ">>");
+            }
+        }
     }
 
     private void dumpAll() {
-        List<Activity> snapshot;
-        synchronized (ACTS) {
-            snapshot = new ArrayList<>(ACTS);
-        }
-        log("=== dump #" + dumpRound + " activities=" + snapshot.size());
-        for (int i = 0; i < snapshot.size(); i++) {
-            Activity a = snapshot.get(i);
-            String name = a.getClass().getName();
-            View decor = a.getWindow() != null ? a.getWindow().getDecorView() : null;
-            if (decor == null) {
-                log("--- #" + i + " " + name + " decor=null");
-                continue;
-            }
+        List<Activity> snap = snapshot();
+        log("=== DUMP activities=" + snap.size());
+        for (int i = 0; i < snap.size(); i++) {
+            Activity a = snap.get(i);
+            View decor = a.getWindow() == null ? null : a.getWindow().getDecorView();
+            if (decor == null) continue;
             List<String> out = new ArrayList<>();
             walk(decor, 0, out, a);
-            log("--- #" + i + " " + name + " nodes=" + out.size());
-            int lim = Math.min(out.size(), 120);
-            for (int k = 0; k < lim; k++) {
-                log("T " + out.get(k));
-            }
-            for (int k = 0; k < out.size(); k++) {
-                String L = out.get(k);
-                if (L.contains("tv_record_tooltip") || L.contains("iv_record")
-                        || L.contains("tv_evaluate_text") || L.contains("tv_next_question")
-                        || L.contains("layout_record")) {
-                    log("HIT " + L);
-                }
-            }
+            log("--- #" + i + " " + a.getClass().getName() + " nodes=" + out.size());
+            int lim = Math.min(out.size(), 200);
+            for (int k = 0; k < lim; k++) log("T " + out.get(k));
         }
     }
 
@@ -200,9 +490,7 @@ public class HookEntry implements IXposedHookLoadPackage {
             if (v instanceof ViewGroup) {
                 ViewGroup g = (ViewGroup) v;
                 int n = g.getChildCount();
-                for (int i = 0; i < n; i++) {
-                    walk(g.getChildAt(i), depth + 1, out, act);
-                }
+                for (int i = 0; i < n; i++) walk(g.getChildAt(i), depth + 1, out, act);
             }
         } catch (Throwable ignored) {
         }
