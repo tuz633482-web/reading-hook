@@ -30,7 +30,15 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static final String TARGET = "com.iflytek.elpmobile.smartlearning";
 
     private static final List<Activity> ACTS = new ArrayList<>();
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static Handler MAIN;
+
+    /** 类在 zygote fork 阶段就被加载，此时 Looper 还没建立，必须懒加载 */
+    private static synchronized Handler main() {
+        if (MAIN == null) {
+            MAIN = new Handler(Looper.getMainLooper());
+        }
+        return MAIN;
+    }
     private static int dumpRound = 0;
     private static boolean dumpStarted = false;
     private static int readCount = 0;
@@ -111,7 +119,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     private void startDumpLoop() {
         if (dumpStarted) return;
         dumpStarted = true;
-        MAIN.postDelayed(new Runnable() {
+        main().postDelayed(new Runnable() {
             @Override
             public void run() {
                 dumpRound++;
@@ -121,7 +129,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                     log("dump error: " + t);
                 }
                 if (dumpRound < 40) {
-                    MAIN.postDelayed(this, 5000);
+                    main().postDelayed(this, 5000);
                 }
             }
         }, 1500);
