@@ -1,34 +1,33 @@
-name: 构建挂钩
+name: build-hook
 
-在……之上:
-推:
-分支机构: [主要的]
-workflow_dispatch:
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
 
-权限:
-内容: 写
+permissions:
+  contents: write
 
-招聘:
-建立:
-run-on: Ubuntu-最新
-步骤:
-      - uses: 操作/结帐@v4
-      - uses: 操作/设置-Java@v4
-和……一起:
-分布: temurin
-java版: '17'
-      -gradle/操作/设置-gradle@v4uses: gradle/操作/设置-gradle@v4
-和……一起:
-gradle-version: '8.7'
-      - 姓名: 构建调试安装包
-跑: 梯度组件调试-no-daemon-stacktrace
-      - uses: 操作/上载工件@v4
-和……一起:
-姓名: 拉胡克-apk
-路径: app/build/outputs/apk/debug/*.apk
-      - 姓名: 发布发布
-uses: softprops/action-gh-release@v2
-和……一起:
-tag_name: v1.${{github.run_number}}
-姓名: RAHook v1.${{github.run_number}}
-文件: app/build/outputs/apk/debug/*.apk
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rahook-apk
+          path: app/build/outputs/apk/debug/*.apk
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.${{ github.run_number }}
+          files: app/build/outputs/apk/debug/*.apk
