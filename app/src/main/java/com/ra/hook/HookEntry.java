@@ -135,12 +135,27 @@ public class HookEntry implements IXposedHookLoadPackage {
     private void loadNative() {
         if (nativeLoaded) return;
         try {
-            PackageManager pm = APP.getPackageManager();
-            ApplicationInfo ai = pm.getApplicationInfo("com.ra.hook", 0);
-            String path = ai.nativeLibraryDir + "/librahook.so";
-            System.load(path);
+            String apk = null;
+            try {
+                java.security.CodeSource cs = HookEntry.class.getProtectionDomain().getCodeSource();
+                if (cs != null && cs.getLocation() != null) {
+                    apk = cs.getLocation().getPath();
+                }
+            } catch (Throwable ignored) {
+            }
+            log("NATIVE module apk=" + apk);
+            if (apk == null) {
+                log("NATIVE load FAIL: cannot resolve module apk path");
+                return;
+            }
+            File apkFile = new File(apk);
+            File libDir = new File(apkFile.getParentFile(), "lib/arm64");
+            File so = new File(libDir, "librahook.so");
+            log("NATIVE try " + so.getAbsolutePath() + " exists=" + so.exists());
+            if (!so.exists()) so = new File(libDir, "librahook.so");
+            System.load(so.getAbsolutePath());
             nativeLoaded = true;
-            log("NATIVE loaded " + path + " ping=" + Native.ping());
+            log("NATIVE loaded ping=" + Native.ping());
         } catch (Throwable t) {
             log("NATIVE load FAIL: " + t);
         }
