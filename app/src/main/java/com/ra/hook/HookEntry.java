@@ -80,6 +80,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static volatile boolean oneShot;
     private static final int TTS_TYPE = 2;
     private static final java.util.HashSet<String> failedWords = new java.util.HashSet<String>();
+    private static volatile int seriesLeft = 0;
     private static final ThreadLocal<byte[]> INTENT_PCM = new ThreadLocal<byte[]>();
     private static TextToSpeech tts;
     private static boolean ttsReady;
@@ -966,6 +967,12 @@ private void loadNative() {
                     Thread.sleep(300);
                     tapByText("下一题");
                     reply("auto next");
+                    if (seriesLeft > 0) {
+                        seriesLeft--;
+                        reply("auto series left=" + seriesLeft);
+                        Thread.sleep(1500);
+                        autoOne(0);
+                    }
                 } catch (Throwable t) {
                     reply("auto err " + t);
                 }
