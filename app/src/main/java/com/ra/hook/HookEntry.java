@@ -134,21 +134,34 @@ public class HookEntry implements IXposedHookLoadPackage {
     /* ---------------- 原生库 ---------------- */
     private static boolean nativeLoaded;
 
-    private void loadNative() {
+private void loadNative() {
         if (nativeLoaded) return;
-        android.content.pm.ApplicationInfo ai = moduleAi();
-        if (ai != null) log("NATIVE ai src=" + ai.sourceDir + " nlib=" + ai.nativeLibraryDir);
+        String cls = String.valueOf(HookEntry.class.getClassLoader());
+        log("NATIVE cl=" + cls);
         java.util.List<String> cs = new java.util.ArrayList<String>();
-        if (ai != null) {
-            if (ai.sourceDir != null) {
-                cs.add(ai.sourceDir + "!/lib/arm64-v8a/librahook.so");
-                cs.add(ai.sourceDir + "!/lib/arm64/librahook.so");
-                File base = new File(ai.sourceDir).getParentFile();
+        try {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("/data/app/[^\"\\]]*\\.apk").matcher(cls);
+            if (m.find()) {
+                String apk = m.group();
+                log("NATIVE apk=" + apk);
+                cs.add(apk + "!/lib/arm64-v8a/librahook.so");
+                File base = new File(apk).getParentFile();
                 cs.add(new File(new File(base, "lib/arm64"), "librahook.so").getAbsolutePath());
             }
-            if (ai.nativeLibraryDir != null) cs.add(ai.nativeLibraryDir + "/librahook.so");
+        } catch (Throwable t) {
+            log("NATIVE parse fail: " + t);
         }
-        if (cs.isEmpty()) { log("NATIVE load FAIL: no candidate"); return; }
+        cs.add("/data/local/tmp/librahook.so");
+        try {
+            log("NATIVE try loadLibrary rahook");
+            System.loadLibrary("rahook");
+            nativeLoaded = true;
+            log("NATIVE loaded(lib) ping=" + Native.ping());
+            return;
+        } catch (Throwable t) {
+            log("NATIVE lib miss: " + t);
+        }
         for (String c : cs) {
             try {
                 log("NATIVE try " + c);
@@ -157,7 +170,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                 log("NATIVE loaded ping=" + Native.ping());
                 return;
             } catch (Throwable t) {
-                log("NATIVE miss: " + t);
+                log("NATIVE miss: " + c + " -> " + t);
             }
         }
         log("NATIVE load FAIL: all candidates failed");
