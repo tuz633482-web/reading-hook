@@ -79,6 +79,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static int injCnt;
     private static volatile boolean oneShot;
     private static final int TTS_TYPE = 2;
+    private static final java.util.HashSet<String> failedWords = new java.util.HashSet<String>();
     private static final ThreadLocal<byte[]> INTENT_PCM = new ThreadLocal<byte[]>();
     private static TextToSpeech tts;
     private static boolean ttsReady;
@@ -380,9 +381,14 @@ private void loadNative() {
                     } else if (cmd.equals("inject:off")) {
                         injectOn = false;
                         reply("inject off");
-                    } else if (cmd.equals("auto")) {
+                    } else if (cmd.startsWith("auto")) {
+                        try {
+                            seriesLeft = cmd.length() > 4 ? Integer.parseInt(cmd.substring(4)) : 0;
+                        } catch (Throwable ignored) {
+                            seriesLeft = 0;
+                        }
+                        reply("auto start series=" + seriesLeft);
                         autoOne(0);
-                        reply("auto start");
                     } else if (cmd.equals("dump")) {
                         dumpAll();
                         reply("dump done");
@@ -704,18 +710,63 @@ private void loadNative() {
 
     /** 取音频 → 解码成 16k mono 16bit PCM */
     private static byte[] fetchPcm(String word) {
-        // 兜底引擎：0=有道美音 1=有道英音 2=百度合成
-        String[][] srcs = new String[][]{
-                {"https://dict.youdao.com/dictvoice?audio=" + enc(word) + "&type=2", null},
-                {"https://dict.youdao.com/dictvoice?audio=" + enc(word) + "&type=1", null},
-                {"https://fanyi.baidu.com/gettts?lan=en&text=" + enc(word) + "&spd=3&source=web",
-                        "https://fanyi.baidu.com/"}
-        };
-        for (int i = 0; i < srcs.length; i++) {
-            byte[] pcm = tryFetch(srcs[i][0], srcs[i][1], word, i);
-            if (pcm != null && pcm.length > 2000) return pcm;
+        try {
+            // 1) 本地缓存命中直接返回
+            File cacheDir = new File(APP.getFilesDir(), "ra_pcm");
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+            File cacheFile = new File(cacheDir, md5(word) + ".pcm");
+            if (cacheFile.exists() && cacheFile.length() > 2000) {
+                byte[] hit = readAll(new java.io.FileInputStream(cacheFile));
+                log("FLOW cache hit " + word + " " + hit.length);
+                return hit;
+            }
+
+            // 2) 失败记忆，避免反复重试
+            if (failedWords.contains(word)) {
+                log("FLOW skip failed " + word);
+                return null;
+            }
+
+            // 3) 智能选源：短语/长句不走有道（它只有单词）
+            boolean isPhrase = word.indexOf(' ') >= 0 || word.length() > 18;
+            String yU = "https://dict.youdao.com/dictvoice?audio=" + enc(word) + "&type=2";
+            String yU2 = "https://dict.youdao.com/dictvoice?audio=" + enc(word) + "&type=1";
+            String bd = "https://fanyi.baidu.com/gettts?lan=en&text=" + enc(word)
+                    + "&spd=3&source=web";
+            String[][] srcs = isPhrase
+                    ? new String[][]{{bd, "https://fanyi.baidu.com/"}, {yU, null}, {yU2, null}}
+                    : new String[][]{{yU, null}, {yU2, null}, {bd, "https://fanyi.baidu.com/"}};
+
+            for (int k = 0; k < srcs.length; k++) {
+                byte[] pcm = tryFetch(srcs[k][0], srcs[k][1], word, k);
+                if (pcm != null && pcm.length > 2000) {
+                    try {
+                        java.io.FileOutputStream fo = new java.io.FileOutputStream(cacheFile);
+                        fo.write(pcm);
+                        fo.close();
+                    } catch (Throwable ignored) {
+                    }
+                    return pcm;
+                }
+            }
+            failedWords.add(word);
+            return null;
+        } catch (Throwable t) {
+            log("FLOW fetchPcm err " + t);
+            return null;
         }
-        return null;
+    }
+
+    private static String md5(String s) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] d = md.digest(s.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : d) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "x" + Math.abs(s.hashCode());
+        }
     }
 
     private static String enc(String s) {
@@ -729,8 +780,8 @@ private void loadNative() {
     private static byte[] tryFetch(String url, String referer, String word, int idx) {
         try {
             java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(12000);
+            c.setConnectTimeout(3000);
+            c.setReadTimeout(6000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0");
             if (referer != null) c.setRequestProperty("Referer", referer);
             int code = c.getResponseCode();
