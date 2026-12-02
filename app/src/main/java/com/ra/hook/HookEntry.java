@@ -575,10 +575,18 @@ private void loadNative() {
         /* ================= 自动单题流程（取词 → 有道美音 → 解码 → 单次注入 → 判分） ================= */
 
     private static String findWordText() {
+        // 优先只看当前聚焦的界面，避免读到上一个页面的陈旧控件
+        String cur = findWordIn(true);
+        if (cur != null) return cur;
+        return findWordIn(false);
+    }
+
+    private static String findWordIn(boolean focusedOnly) {
         String best = null;
         float bestSize = -1;
         try {
             for (Activity a : new ArrayList<Activity>(ACTS)) {
+                if (focusedOnly && !a.hasWindowFocus()) continue;
                 View root = a.getWindow().getDecorView();
                 ArrayList<View> all = new ArrayList<View>();
                 collect(root, all);
@@ -922,17 +930,25 @@ private void loadNative() {
         int waited = 0;
         while (waited < timeoutMs) {
             try {
-                Thread.sleep(300);
+                Thread.sleep(400);
             } catch (Throwable ignored) {
             }
-            waited += 300;
+            waited += 400;
             String w = findWordText();
             if (w != null && !w.equals(oldWord)) {
                 reply("auto page ready " + w);
+                try {
+                    Thread.sleep(900);
+                } catch (Throwable ignored) {
+                }
                 return;
             }
         }
         reply("auto wait new word timeout");
+        try {
+            Thread.sleep(1500);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void autoOne(final int retry) {
@@ -989,7 +1005,7 @@ private void loadNative() {
                     Thread.sleep(400);
                     tapByText("下一题");
                     reply("auto next");
-                    waitWordChange(word, 6000);
+                    waitWordChange(word, 12000);
                     if (seriesLeft > 0) {
                         seriesLeft--;
                         reply("auto series left=" + seriesLeft);
