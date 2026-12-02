@@ -15,7 +15,7 @@ static int (*sh_init)(int, int);
 static shadowhook_stub_t *(*sh_hook_sym_name)(const char *, const char *, void *, void **);
 static int (*sh_errno)(void);
 static const char *(*sh_msg)(int);
-static int sh_tried = 0, sh_ok = 0;
+static int sh_tried = 0, sh_ok = 0, sh_init_rc = -1;
 
 static int sh_boot(void) {
     if (sh_ok) return 1;
@@ -37,8 +37,9 @@ static int sh_boot(void) {
     }
     int rc = sh_init(0, 0);
     LOGI("SH init rc=%d msg=%s", rc, (sh_msg && rc) ? sh_msg(rc) : "ok");
-    sh_ok = (rc == 0);
-    return sh_ok;
+    sh_init_rc = rc;
+    sh_ok = 1;  /* 初始化报错也继续尝试 hook（可能只影响 linker 监控） */
+    return 1;
 }
 
 /* ---- AAudio 录音读取 ---- */
