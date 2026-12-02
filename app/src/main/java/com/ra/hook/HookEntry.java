@@ -77,6 +77,8 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static volatile int pcmPos;
     private static volatile boolean injectOn;
     private static int injCnt;
+    private static volatile boolean oneShot;
+    private static final int TTS_TYPE = 2;
     private static final ThreadLocal<byte[]> INTENT_PCM = new ThreadLocal<byte[]>();
     private static TextToSpeech tts;
     private static boolean ttsReady;
@@ -184,6 +186,10 @@ public class HookEntry implements IXposedHookLoadPackage {
             p = (p + c) % src.length;
         }
         pcmPos = p;
+        if (oneShot && p >= src.length - 2) {
+            injectOn = false;
+            log("INJECT done (oneShot)");
+        }
         injCnt++;
         if (injCnt <= 3 || injCnt % 200 == 0)
             log("INJECT#" + injCnt + " len=" + len + " pos=" + p + "/" + src.length);
@@ -374,6 +380,9 @@ private void loadNative() {
                     } else if (cmd.equals("inject:off")) {
                         injectOn = false;
                         reply("inject off");
+                    } else if (cmd.equals("auto")) {
+                        autoOne(0);
+                        reply("auto start");
                     } else if (cmd.equals("dump")) {
                         dumpAll();
                         reply("dump done");
@@ -555,6 +564,335 @@ private void loadNative() {
         }
         log("CLICK text=" + text + " NOT FOUND");
     }
+
+        /* ================= 自动单题流程（取词 → 有道美音 → 解码 → 单次注入 → 判分） ================= */
+
+    private static String findWordText() {
+        String best = null;
+        float bestSize = -1;
+        try {
+            for (Activity a : new ArrayList<Activity>(ACTS)) {
+                View root = a.getWindow().getDecorView();
+                ArrayList<View> all = new ArrayList<View>();
+                collect(root, all);
+                for (View v : all) {
+                    if (!(v instanceof TextView)) continue;
+                    String s = ((TextView) v).getText() == null ? "" : ((TextView) v).getText().toString().trim();
+                    if (s.length() < 2 || s.length() > 40) continue;
+                    if (!s.matches("[A-Za-z][A-Za-z .'\\-]*")) continue;
+                    if (s.equals("Excellent")) continue;
+                    float sz = ((TextView) v).getTextSize();
+                    if (sz > bestSize) {
+                        bestSize = sz;
+                        best = s;
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            log("findWord fail " + t);
+        }
+        return best;
+    }
+
+    private static View findViewByText(String text) {
+        try {
+            for (Activity a : new ArrayList<Activity>(ACTS)) {
+                ArrayList<View> all = new ArrayList<View>();
+                collect(a.getWindow().getDecorView(), all);
+                for (View v : all) {
+                    if (v instanceof TextView) {
+                        CharSequence c = ((TextView) v).getText();
+                        if (c != null && c.toString().contains(text)) return v;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void collect(View v, ArrayList<View> out) {
+        out.add(v);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) collect(g.getChildAt(i), out);
+        }
+    }
+
+    /** 在进程内直接派发一次点击（等效手指点按），用于自绘/不可点击控件 */
+    private static boolean tapView(final View v) {
+        if (v == null) return false;
+        try {
+            Runnable r = new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        int[] loc = new int[2];
+                        v.getLocationOnScreen(loc);
+                        float x = loc[0] + v.getWidth() / 2f;
+                        float y = loc[1] + v.getHeight() / 2f;
+                        long t = android.os.SystemClock.uptimeMillis();
+                        android.view.MotionEvent d = android.view.MotionEvent.obtain(t, t,
+                                android.view.MotionEvent.ACTION_DOWN, x, y, 0);
+                        android.view.MotionEvent u = android.view.MotionEvent.obtain(t, t + 60,
+                                android.view.MotionEvent.ACTION_UP, x, y, 0);
+                        v.dispatchTouchEvent(d);
+                        v.dispatchTouchEvent(u);
+                        d.recycle();
+                        u.recycle();
+                    } catch (Throwable t) {
+                    }
+                }
+            };
+            if (Looper.myLooper() == Looper.getMainLooper()) r.run();
+            else main().post(r);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean tapByText(String text) {
+        View v = findViewByText(text);
+        if (v == null) return false;
+        // 交给父容器，部分自定义波形控件在父层处理触摸
+        View target = v;
+        try {
+            if (v.getParent() instanceof View) target = (View) v.getParent();
+        } catch (Throwable ignored) {
+        }
+        if (tapView(v) && target != v) tapView(target);
+        return true;
+    }
+
+    private static boolean clickById(String idName) {
+        try {
+            for (Activity a : new ArrayList<Activity>(ACTS)) {
+                int id = a.getResources().getIdentifier(idName, "id", a.getPackageName());
+                if (id == 0) continue;
+                final View v = a.findViewById(id);
+                if (v == null) continue;
+                if (!tapView(v)) v.performClick();
+                log("FLOW tap id=" + idName + " act=" + a.getClass().getSimpleName());
+                return true;
+            }
+        } catch (Throwable t) {
+            log("FLOW tap id fail " + t);
+        }
+        return false;
+    }
+
+    /** 读取当前判分档位（优秀/良好/合格/待合格） */
+    private static String readGrade() {
+        try {
+            for (Activity a : new ArrayList<Activity>(ACTS)) {
+                ArrayList<View> all = new ArrayList<View>();
+                collect(a.getWindow().getDecorView(), all);
+                for (View v : all) {
+                    if (!(v instanceof TextView)) continue;
+                    String s = ((TextView) v).getText() == null ? "" : ((TextView) v).getText().toString();
+                    if (s.contains("优秀") || s.contains("良好") || s.contains("合格")
+                            || s.contains("待合格") || s.contains("不合格")) {
+                        return s.trim();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 取音频 → 解码成 16k mono 16bit PCM */
+    private static byte[] fetchPcm(String word) {
+        try {
+            String url = "https://dict.youdao.com/dictvoice?audio="
+                    + java.net.URLEncoder.encode(word, "UTF-8") + "&type=" + TTS_TYPE;
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(10000);
+            c.setRequestProperty("User-Agent", "Mozilla/5.0");
+            byte[] mp3 = readAll(c.getInputStream());
+            c.disconnect();
+            if (mp3 == null || mp3.length < 1000) {
+                log("FLOW fetch empty " + word);
+                return null;
+            }
+            File f = new File(APP.getCacheDir(), "ra_tts.mp3");
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
+            fo.write(mp3);
+            fo.close();
+            byte[] pcm = decode16k(f);
+            log("FLOW pcm " + word + " mp3=" + mp3.length + " pcm=" + (pcm == null ? 0 : pcm.length));
+            return pcm;
+        } catch (Throwable t) {
+            log("FLOW fetch fail " + t);
+            return null;
+        }
+    }
+
+    private static byte[] readAll(java.io.InputStream in) throws Exception {
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[8192];
+        int n;
+        while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+        in.close();
+        return bo.toByteArray();
+    }
+
+    /** 用 MediaExtractor + MediaCodec 解码，并线性重采样到 16000Hz 单声道 */
+    private static byte[] decode16k(File f) {
+        android.media.MediaExtractor ex = new android.media.MediaExtractor();
+        android.media.MediaCodec codec = null;
+        try {
+            ex.setDataSource(f.getAbsolutePath());
+            int ti = -1;
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                android.media.MediaFormat mf = ex.getTrackFormat(i);
+                String mime = mf.getString(android.media.MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) {
+                    ti = i;
+                    break;
+                }
+            }
+            if (ti < 0) return null;
+            ex.selectTrack(ti);
+            android.media.MediaFormat fmt = ex.getTrackFormat(ti);
+            int sampleRate = fmt.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE);
+            int channels = fmt.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT);
+            String mime = fmt.getString(android.media.MediaFormat.KEY_MIME);
+            codec = android.media.MediaCodec.createDecoderByType(mime);
+            codec.configure(fmt, null, null, 0);
+            codec.start();
+            java.io.ByteArrayOutputStream pcmOut = new java.io.ByteArrayOutputStream();
+            android.media.MediaCodec.BufferInfo bi = new android.media.MediaCodec.BufferInfo();
+            boolean eos = false;
+            while (!eos) {
+                int inIdx = codec.dequeueInputBuffer(10000);
+                if (inIdx >= 0) {
+                    java.nio.ByteBuffer ib = codec.getInputBuffer(inIdx);
+                    int sz = ex.readSampleData(ib, 0);
+                    if (sz < 0) {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0,
+                                android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        eos = true;
+                    } else {
+                        codec.queueInputBuffer(inIdx, 0, sz, ex.getSampleTime(), 0);
+                        ex.advance();
+                    }
+                }
+                int outIdx = codec.dequeueOutputBuffer(bi, 10000);
+                if (outIdx >= 0) {
+                    java.nio.ByteBuffer ob = codec.getOutputBuffer(outIdx);
+                    if (bi.size > 0 && ob != null) {
+                        byte[] chunk = new byte[bi.size];
+                        ob.position(bi.offset);
+                        ob.get(chunk, 0, bi.size);
+                        pcmOut.write(chunk, 0, chunk.length);
+                    }
+                    codec.releaseOutputBuffer(outIdx, false);
+                    if ((bi.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                }
+            }
+            codec.stop();
+            codec.release();
+            codec = null;
+            ex.release();
+            return to16kMono(pcmOut.toByteArray(), sampleRate, channels);
+        } catch (Throwable t) {
+            log("FLOW decode fail " + t);
+            try {
+                if (codec != null) codec.release();
+            } catch (Throwable ignored) {
+            }
+            try {
+                ex.release();
+            } catch (Throwable ignored) {
+            }
+            return null;
+        }
+    }
+
+    private static byte[] to16kMono(byte[] pcm, int sampleRate, int channels) {
+        int frames = pcm.length / (2 * channels);
+        if (frames <= 0) return null;
+        short[] mono = new short[frames];
+        for (int i = 0; i < frames; i++) {
+            int sum = 0;
+            for (int c = 0; c < channels; c++) {
+                int idx = (i * channels + c) * 2;
+                sum += (short) (((pcm[idx + 1] & 0xFF) << 8) | (pcm[idx] & 0xFF));
+            }
+            mono[i] = (short) (sum / channels);
+        }
+        int outFrames = (int) ((long) frames * 16000 / sampleRate);
+        byte[] out = new byte[outFrames * 2];
+        for (int i = 0; i < outFrames; i++) {
+            int srcPos = (int) ((long) i * sampleRate / 16000);
+            if (srcPos >= frames) srcPos = frames - 1;
+            short s = mono[srcPos];
+            out[i * 2] = (byte) (s & 0xFF);
+            out[i * 2 + 1] = (byte) ((s >> 8) & 0xFF);
+        }
+        return out;
+    }
+
+    /** 自动完成当前这一题（在后台线程执行） */
+    private static void autoOne(final int retry) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String word = findWordText();
+                    if (word == null) {
+                        reply("auto: word not found");
+                        return;
+                    }
+                    reply("auto word=" + word);
+                    byte[] pcm = fetchPcm(word);
+                    if (pcm == null) {
+                        reply("auto: pcm fail");
+                        return;
+                    }
+                    pcmData = pcm;
+                    pcmPos = 0;
+                    oneShot = true;
+                    injectOn = true;
+                    if (!clickById("iv_record")) {
+                        reply("auto: record btn missing");
+                        return;
+                    }
+                    int need = pcm.length / 32 + 400; // 16k*2字节/ms => 32B/ms
+                    int waited = 0;
+                    while (waited < need && waited < 6000) {
+                        Thread.sleep(50);
+                        waited += 50;
+                    }
+                    injectOn = false;
+                    Thread.sleep(120);
+                    if (!tapByText("点击波纹，结束录音")) {
+                        reply("auto: stop btn missing");
+                    }
+                    String grade = null;
+                    for (int i = 0; i < 40 && grade == null; i++) {
+                        Thread.sleep(250);
+                        grade = readGrade();
+                    }
+                    reply("auto grade=" + grade);
+                    if (grade != null && grade.contains("待合格") && retry < 2) {
+                        Thread.sleep(500);
+                        autoOne(retry + 1);
+                        return;
+                    }
+                    Thread.sleep(300);
+                    tapByText("下一题");
+                    reply("auto next");
+                } catch (Throwable t) {
+                    reply("auto err " + t);
+                }
+            }
+        }, "ra-auto").start();
+    }
+
 
     /* ---------------- TTS 播放 ---------------- */
 
