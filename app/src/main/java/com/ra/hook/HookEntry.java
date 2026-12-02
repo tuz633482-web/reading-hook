@@ -347,6 +347,27 @@ private void loadNative() {
                         } else {
                             reply("pcm: no byte[] extra");
                         }
+                    } else if (cmd.startsWith("pcmfile:")) {
+                        String fn = cmd.substring(8);
+                        try {
+                            java.io.File f = new java.io.File(APP.getFilesDir(), fn);
+                            byte[] b = new byte[(int) f.length()];
+                            java.io.FileInputStream in = new java.io.FileInputStream(f);
+                            int n = 0;
+                            while (n < b.length) {
+                                int r = in.read(b, n, b.length - n);
+                                if (r <= 0) break;
+                                n += r;
+                            }
+                            in.close();
+                            pcmData = b;
+                            pcmPos = 0;
+                            injectOn = true;
+                            reply("pcmfile " + fn + " " + b.length + "B inject=on");
+                            log("PCMFILE loaded " + f + " " + b.length);
+                        } catch (Throwable th) {
+                            reply("pcmfile fail: " + th);
+                        }
                     } else if (cmd.equals("inject:on")) {
                         injectOn = true;
                         reply("inject on");
