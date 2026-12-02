@@ -69,6 +69,9 @@ public class HookEntry implements IXposedHookLoadPackage {
 
     private static Context APP;
     private static BroadcastReceiver receiver;
+    private static String lastCmd = "";
+    private static long lastCmdAt = 0;
+    private static boolean hookDone;
     private static TextToSpeech tts;
     private static boolean ttsReady;
     private static String pendingText;
@@ -145,6 +148,11 @@ private void loadNative() {
             if (m.find()) {
                 String apk = m.group();
                 log("NATIVE apk=" + apk);
+                try {
+                    java.io.File ld = new java.io.File(new java.io.File(new File(apk).getParentFile(), "lib/arm64"), "libshadowhook.so");
+                    if (ld.exists()) { System.load(ld.getAbsolutePath()); log("NATIVE shadowhook preload ok"); }
+                    else log("NATIVE shadowhook so missing at " + ld);
+                } catch (Throwable t) { log("NATIVE shadowhook preload miss: " + t); }
                 cs.add(apk + "!/lib/arm64-v8a/librahook.so");
                 File base = new File(apk).getParentFile();
                 cs.add(new File(new File(base, "lib/arm64"), "librahook.so").getAbsolutePath());
@@ -203,6 +211,17 @@ private void loadNative() {
         }
         return null;
     }
+    private void ensureHooks() {
+        if (!nativeLoaded || hookDone) return;
+        try {
+            String s = Native.hooks();
+            log("HOOKS2 " + s);
+            if (s != null && !s.contains("miss") && !s.contains("unavailable")) hookDone = true;
+        } catch (Throwable t) {
+            log("HOOKS fail: " + t);
+        }
+    }
+
     private void registerReceiver() {
         if (receiver != null || APP == null) return;
         receiver = new BroadcastReceiver() {
@@ -210,6 +229,13 @@ private void loadNative() {
             public void onReceive(Context context, Intent intent) {
                 String cmd = intent.getStringExtra("cmd");
                 if (cmd == null) return;
+                long now = System.currentTimeMillis();
+                if (cmd.equals(lastCmd) && now - lastCmdAt < 300) {
+                    log("CMD dup ignored <<" + cmd + ">>");
+                    return;
+                }
+                lastCmd = cmd;
+                lastCmdAt = now;
                 log("CMD <<" + cmd + ">>");
                 dispatch(cmd);
             }
@@ -231,6 +257,12 @@ private void loadNative() {
                     if (cmd.equals("dump")) {
                         dumpAll();
                         reply("dump done");
+                    } else if (cmd.equals("hooks")) {
+                        hookDone = false;
+                        ensureHooks();
+                        reply("hooks: " + Native.stats());
+                    } else if (cmd.equals("stats")) {
+                        reply("stats: " + Native.stats());
                     } else if (cmd.equals("state")) {
                         reply(stateText());
                     } else if (cmd.startsWith("click:")) {
@@ -296,6 +328,7 @@ private void loadNative() {
                                 }
                             }
                             log("onResume: " + a.getClass().getName());
+                            ensureHooks();
                         }
                     });
             log("hook Activity.onResume OK");
