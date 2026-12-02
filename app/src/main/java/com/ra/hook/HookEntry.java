@@ -53,6 +53,8 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static final String TARGET = "com.iflytek.elpmobile.smartlearning";
     private static final String MODULE = "com.ra.hook";
     private static final String ACTION = "com.ra.hook.CMD";
+    private static final String RESULT_ACTION = "com.ra.hook.RESULT";
+    private static final String HOST_PKG = "com.readingkit.assistant";
 
     private static final List<Activity> ACTS = new ArrayList<>();
     private static Handler MAIN;
@@ -215,21 +217,30 @@ public class HookEntry implements IXposedHookLoadPackage {
                 try {
                     if (cmd.equals("dump")) {
                         dumpAll();
+                        reply("dump done");
                     } else if (cmd.equals("state")) {
-                        logState();
+                        reply(stateText());
                     } else if (cmd.startsWith("click:")) {
-                        doClickId(cmd.substring(6).trim());
+                        String id = cmd.substring(6).trim();
+                        doClickId(id);
+                        reply("click " + id + " sent");
                     } else if (cmd.startsWith("clicktext:")) {
-                        doClickText(cmd.substring(10).trim());
+                        String tx = cmd.substring(10).trim();
+                        doClickText(tx);
+                        reply("clicktext " + tx + " sent");
                     } else if (cmd.startsWith("tts:")) {
-                        speak(cmd.substring(4).trim());
+                        String say = cmd.substring(4).trim();
+                        speak(say);
+                        reply("tts " + say);
                     } else if (cmd.equals("stop")) {
                         stopPlay();
+                        reply("stopped");
                     } else {
-                        log("unknown cmd: " + cmd);
+                        reply("unknown cmd: " + cmd);
                     }
                 } catch (Throwable t) {
                     log("cmd error: " + t);
+                    reply("error: " + t);
                 }
             }
         };
@@ -237,6 +248,18 @@ public class HookEntry implements IXposedHookLoadPackage {
             r.run();
         } else {
             main().post(r);
+        }
+    }
+
+    private static void reply(String s) {
+        try {
+            if (APP == null) return;
+            Intent i = new Intent(RESULT_ACTION);
+            i.setPackage(HOST_PKG);
+            i.putExtra("text", s == null ? "" : s);
+            APP.sendBroadcast(i);
+        } catch (Throwable t) {
+            log("reply fail: " + t);
         }
     }
 
@@ -483,9 +506,10 @@ public class HookEntry implements IXposedHookLoadPackage {
             "tv_speech_main_do_word", "tv_speech_main_do_work"
     };
 
-    private void logState() {
+    private String stateText() {
+        StringBuilder sb = new StringBuilder();
         List<Activity> snap = snapshot();
-        log("=== STATE activities=" + snap.size());
+        sb.append("activities=").append(snap.size());
         for (Activity a : snap) {
             View decor = a.getWindow() == null ? null : a.getWindow().getDecorView();
             if (decor == null) continue;
@@ -498,10 +522,18 @@ public class HookEntry implements IXposedHookLoadPackage {
                     CharSequence cs = ((TextView) v).getText();
                     txt = cs == null ? "" : cs.toString();
                 }
-                log("S " + act + " " + k + " vis=" + (v.getVisibility() == View.VISIBLE ? "V" : "h")
-                        + " <<" + txt + ">>");
+                sb.append("\n").append(act).append(' ').append(k)
+                        .append(" [").append(v.getVisibility() == View.VISIBLE ? "V" : "h")
+                        .append("] <<").append(txt).append(">>");
             }
         }
+        return sb.toString();
+    }
+
+    private void logState() {
+        String st = stateText();
+        log("=== STATE");
+        for (String line : st.split("\n")) log("S " + line);
     }
 
     private void dumpAll() {
