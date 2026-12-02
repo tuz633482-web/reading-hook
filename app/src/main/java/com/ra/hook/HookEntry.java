@@ -918,11 +918,33 @@ private void loadNative() {
     }
 
     /** 自动完成当前这一题（在后台线程执行） */
+    private static void waitWordChange(String oldWord, int timeoutMs) {
+        int waited = 0;
+        while (waited < timeoutMs) {
+            try {
+                Thread.sleep(300);
+            } catch (Throwable ignored) {
+            }
+            waited += 300;
+            String w = findWordText();
+            if (w != null && !w.equals(oldWord)) {
+                reply("auto page ready " + w);
+                return;
+            }
+        }
+        reply("auto wait new word timeout");
+    }
+
     private static void autoOne(final int retry) {
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
+                    if (retry > 0) {
+                        Thread.sleep(600);
+                        tapByText("点击重录");
+                        Thread.sleep(700);
+                    }
                     String word = findWordText();
                     if (word == null) {
                         reply("auto: word not found");
@@ -960,17 +982,18 @@ private void loadNative() {
                     }
                     reply("auto grade=" + grade);
                     if (grade != null && grade.contains("待合格") && retry < 2) {
-                        Thread.sleep(500);
+                        Thread.sleep(1200);
                         autoOne(retry + 1);
                         return;
                     }
-                    Thread.sleep(300);
+                    Thread.sleep(400);
                     tapByText("下一题");
                     reply("auto next");
+                    waitWordChange(word, 6000);
                     if (seriesLeft > 0) {
                         seriesLeft--;
                         reply("auto series left=" + seriesLeft);
-                        Thread.sleep(1500);
+                        Thread.sleep(400);
                         autoOne(0);
                     }
                 } catch (Throwable t) {
