@@ -51,6 +51,7 @@ public class HookEntry implements IXposedHookLoadPackage {
 
     private static final String TAG = "RAHook";
     private static final String TARGET = "com.iflytek.elpmobile.smartlearning";
+    private static final String MODULE = "com.ra.hook";
     private static final String ACTION = "com.ra.hook.CMD";
 
     private static final List<Activity> ACTS = new ArrayList<>();
@@ -135,30 +136,72 @@ public class HookEntry implements IXposedHookLoadPackage {
     private void loadNative() {
         if (nativeLoaded) return;
         try {
-            String apk = null;
-            try {
-                java.security.CodeSource cs = HookEntry.class.getProtectionDomain().getCodeSource();
-                if (cs != null && cs.getLocation() != null) {
-                    apk = cs.getLocation().getPath();
-                }
-            } catch (Throwable ignored) {
-            }
+            String apk = resolveModuleApk();
             log("NATIVE module apk=" + apk);
-            if (apk == null) {
-                log("NATIVE load FAIL: cannot resolve module apk path");
-                return;
+            File so = null;
+            if (apk != null) {
+                File base = new File(apk).getParentFile();
+                for (String d : new String[]{"lib/arm64", "lib/arm64-v8a"}) {
+                    File c = new File(new File(base, d), "librahook.so");
+                    log("NATIVE try " + c.getAbsolutePath() + " exists=" + c.exists());
+                    if (c.exists()) { so = c; break; }
+                }
             }
-            File apkFile = new File(apk);
-            File libDir = new File(apkFile.getParentFile(), "lib/arm64");
-            File so = new File(libDir, "librahook.so");
-            log("NATIVE try " + so.getAbsolutePath() + " exists=" + so.exists());
-            if (!so.exists()) so = new File(libDir, "librahook.so");
+            if (so == null) {
+                so = scanDataApp();
+                log("NATIVE scan -> " + so);
+            }
+            if (so == null) { log("NATIVE load FAIL: so not found"); return; }
             System.load(so.getAbsolutePath());
             nativeLoaded = true;
             log("NATIVE loaded ping=" + Native.ping());
         } catch (Throwable t) {
             log("NATIVE load FAIL: " + t);
         }
+    }
+
+    private static String resolveModuleApk() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            java.lang.reflect.Method gp = at.getDeclaredMethod("getPackageManager");
+            gp.setAccessible(true);
+            Object pm = gp.invoke(null);
+            java.lang.reflect.Method m = pm.getClass().getMethod("getApplicationInfo", String.class, long.class, int.class);
+            android.content.pm.ApplicationInfo ai = (android.content.pm.ApplicationInfo) m.invoke(pm, MODULE, 0L, 0);
+            if (ai != null && ai.sourceDir != null) return ai.sourceDir;
+        } catch (Throwable t) {
+            log("NATIVE ipm fail: " + t);
+        }
+        try {
+            if (APP != null) {
+                String p = APP.getPackageManager().getApplicationInfo(MODULE, 0).sourceDir;
+                if (p != null) return p;
+            }
+        } catch (Throwable t) {
+            log("NATIVE pm fail: " + t);
+        }
+        File f = scanDataApp();
+        return f == null ? null : f.getAbsolutePath().replace("/lib/arm64/librahook.so", "/base.apk").replace("/lib/arm64-v8a/librahook.so", "/base.apk");
+    }
+
+    private static File scanDataApp() {
+        try {
+            File[] dirs = new File("/data/app").listFiles();
+            if (dirs == null) return null;
+            for (File d : dirs) {
+                File[] subs = d.listFiles();
+                if (subs == null) continue;
+                for (File s : subs) {
+                    if (!s.getName().startsWith(MODULE)) continue;
+                    for (String ld : new String[]{"lib/arm64", "lib/arm64-v8a"}) {
+                        File c = new File(new File(s, ld), "librahook.so");
+                        if (c.exists()) return c;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private void registerReceiver() {
