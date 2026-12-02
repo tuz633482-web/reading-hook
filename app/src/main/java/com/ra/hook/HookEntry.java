@@ -73,6 +73,11 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static long lastCmdAt = 0;
     private static boolean hookDone;
     private static int rdCnt;
+    private static volatile byte[] pcmData;
+    private static volatile int pcmPos;
+    private static volatile boolean injectOn;
+    private static int injCnt;
+    private static final ThreadLocal<byte[]> INTENT_PCM = new ThreadLocal<byte[]>();
     private static TextToSpeech tts;
     private static boolean ttsReady;
     private static String pendingText;
@@ -140,6 +145,14 @@ public class HookEntry implements IXposedHookLoadPackage {
                             b.append(" size=").append(param.args[2]);
                         log(b.toString());
                     }
+                    if (injectOn && pcmData != null && ret > 0
+                            && param.args.length > 0 && param.args[0] instanceof byte[]) {
+                        byte[] dst = (byte[]) param.args[0];
+                        int off = (param.args.length > 1 && param.args[1] instanceof Integer)
+                                ? (Integer) param.args[1] : 0;
+                        int len = Math.min(ret, dst.length - off);
+                        if (len > 0) writePcm(dst, off, len);
+                    }
                 }
             });
             log("hook AudioRecord.read ALL OK");
@@ -157,6 +170,23 @@ public class HookEntry implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             log("hook setCallback FAIL: " + t);
         }
+    }
+
+    private static synchronized void writePcm(byte[] dst, int off, int len) {
+        byte[] src = pcmData;
+        if (src == null || src.length < 2) return;
+        int p = pcmPos % src.length;
+        int n = 0;
+        while (n < len) {
+            int c = Math.min(len - n, src.length - p);
+            System.arraycopy(src, p, dst, off + n, c);
+            n += c;
+            p = (p + c) % src.length;
+        }
+        pcmPos = p;
+        injCnt++;
+        if (injCnt <= 3 || injCnt % 200 == 0)
+            log("INJECT#" + injCnt + " len=" + len + " pos=" + p + "/" + src.length);
     }
 
     /* ---------------- Application / 广播通道 ---------------- */
@@ -285,7 +315,12 @@ private void loadNative() {
                 lastCmd = cmd;
                 lastCmdAt = now;
                 log("CMD <<" + cmd + ">>");
-                dispatch(cmd);
+                INTENT_PCM.set(intent.getByteArrayExtra("pcm"));
+                try {
+                    dispatch(cmd);
+                } finally {
+                    INTENT_PCM.remove();
+                }
             }
         };
         IntentFilter f = new IntentFilter(ACTION);
@@ -302,7 +337,23 @@ private void loadNative() {
             @Override
             public void run() {
                 try {
-                    if (cmd.equals("dump")) {
+                    if (cmd.startsWith("pcm")) {
+                        byte[] b = INTENT_PCM.get();
+                        if (b != null) {
+                            pcmData = b;
+                            pcmPos = 0;
+                            injectOn = true;
+                            reply("pcm loaded " + b.length + " bytes, inject=on");
+                        } else {
+                            reply("pcm: no byte[] extra");
+                        }
+                    } else if (cmd.equals("inject:on")) {
+                        injectOn = true;
+                        reply("inject on");
+                    } else if (cmd.equals("inject:off")) {
+                        injectOn = false;
+                        reply("inject off");
+                    } else if (cmd.equals("dump")) {
                         dumpAll();
                         reply("dump done");
                     } else if (cmd.equals("hooks")) {
