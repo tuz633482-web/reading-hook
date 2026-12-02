@@ -130,80 +130,64 @@ public class HookEntry implements IXposedHookLoadPackage {
         }
     }
     /* ---------------- 原生库 ---------------- */
-
     private static boolean nativeLoaded;
 
     private void loadNative() {
         if (nativeLoaded) return;
-        try {
-            String apk = resolveModuleApk();
-            log("NATIVE module apk=" + apk);
-            File so = null;
-            if (apk != null) {
-                File base = new File(apk).getParentFile();
-                for (String d : new String[]{"lib/arm64", "lib/arm64-v8a"}) {
-                    File c = new File(new File(base, d), "librahook.so");
-                    log("NATIVE try " + c.getAbsolutePath() + " exists=" + c.exists());
-                    if (c.exists()) { so = c; break; }
-                }
+        android.content.pm.ApplicationInfo ai = moduleAi();
+        if (ai != null) log("NATIVE ai src=" + ai.sourceDir + " nlib=" + ai.nativeLibraryDir);
+        java.util.List<String> cs = new java.util.ArrayList<String>();
+        if (ai != null) {
+            if (ai.sourceDir != null) {
+                cs.add(ai.sourceDir + "!/lib/arm64-v8a/librahook.so");
+                cs.add(ai.sourceDir + "!/lib/arm64/librahook.so");
+                File base = new File(ai.sourceDir).getParentFile();
+                cs.add(new File(new File(base, "lib/arm64"), "librahook.so").getAbsolutePath());
             }
-            if (so == null) {
-                so = scanDataApp();
-                log("NATIVE scan -> " + so);
-            }
-            if (so == null) { log("NATIVE load FAIL: so not found"); return; }
-            System.load(so.getAbsolutePath());
-            nativeLoaded = true;
-            log("NATIVE loaded ping=" + Native.ping());
-        } catch (Throwable t) {
-            log("NATIVE load FAIL: " + t);
+            if (ai.nativeLibraryDir != null) cs.add(ai.nativeLibraryDir + "/librahook.so");
         }
+        if (cs.isEmpty()) { log("NATIVE load FAIL: no candidate"); return; }
+        for (String c : cs) {
+            try {
+                log("NATIVE try " + c);
+                System.load(c);
+                nativeLoaded = true;
+                log("NATIVE loaded ping=" + Native.ping());
+                return;
+            } catch (Throwable t) {
+                log("NATIVE miss: " + t);
+            }
+        }
+        log("NATIVE load FAIL: all candidates failed");
     }
 
-    private static String resolveModuleApk() {
+    private static android.content.pm.ApplicationInfo moduleAi() {
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");
             java.lang.reflect.Method gp = at.getDeclaredMethod("getPackageManager");
             gp.setAccessible(true);
             Object pm = gp.invoke(null);
-            java.lang.reflect.Method m = pm.getClass().getMethod("getApplicationInfo", String.class, long.class, int.class);
-            android.content.pm.ApplicationInfo ai = (android.content.pm.ApplicationInfo) m.invoke(pm, MODULE, 0L, 0);
-            if (ai != null && ai.sourceDir != null) return ai.sourceDir;
+            if (pm != null) {
+                for (java.lang.reflect.Method m : pm.getClass().getMethods()) {
+                    if (!"getApplicationInfo".equals(m.getName())) continue;
+                    Class<?>[] pt = m.getParameterTypes();
+                    Object r = null;
+                    try {
+                        if (pt.length == 3 && pt[0] == String.class && pt[1] == long.class && pt[2] == int.class) {
+                            r = m.invoke(pm, MODULE, 0L, 0);
+                        } else if (pt.length == 3 && pt[0] == String.class && pt[1] == int.class && pt[2] == int.class) {
+                            r = m.invoke(pm, MODULE, 0, 0);
+                        } else continue;
+                    } catch (Throwable ignore) { continue; }
+                    if (r instanceof android.content.pm.ApplicationInfo) return (android.content.pm.ApplicationInfo) r;
+                }
+                log("NATIVE ipm returned nothing");
+            }
         } catch (Throwable t) {
             log("NATIVE ipm fail: " + t);
         }
-        try {
-            if (APP != null) {
-                String p = APP.getPackageManager().getApplicationInfo(MODULE, 0).sourceDir;
-                if (p != null) return p;
-            }
-        } catch (Throwable t) {
-            log("NATIVE pm fail: " + t);
-        }
-        File f = scanDataApp();
-        return f == null ? null : f.getAbsolutePath().replace("/lib/arm64/librahook.so", "/base.apk").replace("/lib/arm64-v8a/librahook.so", "/base.apk");
-    }
-
-    private static File scanDataApp() {
-        try {
-            File[] dirs = new File("/data/app").listFiles();
-            if (dirs == null) return null;
-            for (File d : dirs) {
-                File[] subs = d.listFiles();
-                if (subs == null) continue;
-                for (File s : subs) {
-                    if (!s.getName().startsWith(MODULE)) continue;
-                    for (String ld : new String[]{"lib/arm64", "lib/arm64-v8a"}) {
-                        File c = new File(new File(s, ld), "librahook.so");
-                        if (c.exists()) return c;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
         return null;
     }
-
     private void registerReceiver() {
         if (receiver != null || APP == null) return;
         receiver = new BroadcastReceiver() {
