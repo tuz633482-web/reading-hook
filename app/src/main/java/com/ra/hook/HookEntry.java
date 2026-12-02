@@ -704,28 +704,57 @@ private void loadNative() {
 
     /** 取音频 → 解码成 16k mono 16bit PCM */
     private static byte[] fetchPcm(String word) {
+        // 兜底引擎：0=有道美音 1=有道英音 2=百度合成
+        String[][] srcs = new String[][]{
+                {"https://dict.youdao.com/dictvoice?audio=" + enc(word) + "&type=2", null},
+                {"https://dict.youdao.com/dictvoice?audio=" + enc(word) + "&type=1", null},
+                {"https://fanyi.baidu.com/gettts?lan=en&text=" + enc(word) + "&spd=3&source=web",
+                        "https://fanyi.baidu.com/"}
+        };
+        for (int i = 0; i < srcs.length; i++) {
+            byte[] pcm = tryFetch(srcs[i][0], srcs[i][1], word, i);
+            if (pcm != null && pcm.length > 2000) return pcm;
+        }
+        return null;
+    }
+
+    private static String enc(String s) {
         try {
-            String url = "https://dict.youdao.com/dictvoice?audio="
-                    + java.net.URLEncoder.encode(word, "UTF-8") + "&type=" + TTS_TYPE;
+            return java.net.URLEncoder.encode(s, "UTF-8");
+        } catch (Throwable t) {
+            return s;
+        }
+    }
+
+    private static byte[] tryFetch(String url, String referer, String word, int idx) {
+        try {
             java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
             c.setConnectTimeout(8000);
-            c.setReadTimeout(10000);
+            c.setReadTimeout(12000);
             c.setRequestProperty("User-Agent", "Mozilla/5.0");
+            if (referer != null) c.setRequestProperty("Referer", referer);
+            int code = c.getResponseCode();
+            if (code != 200) {
+                log("FLOW src" + idx + " http " + code + " for " + word);
+                c.disconnect();
+                return null;
+            }
             byte[] mp3 = readAll(c.getInputStream());
             c.disconnect();
             if (mp3 == null || mp3.length < 1000) {
-                log("FLOW fetch empty " + word);
+                log("FLOW src" + idx + " empty " + word);
                 return null;
             }
-            File f = new File(APP.getCacheDir(), "ra_tts.mp3");
+            File f = new File(APP.getCacheDir(), "ra_tts_" + idx + ".mp3");
             java.io.FileOutputStream fo = new java.io.FileOutputStream(f);
             fo.write(mp3);
             fo.close();
             byte[] pcm = decode16k(f);
-            log("FLOW pcm " + word + " mp3=" + mp3.length + " pcm=" + (pcm == null ? 0 : pcm.length));
+            log("FLOW src" + idx + " pcm " + word + " mp3=" + mp3.length
+                    + " pcm=" + (pcm == null ? 0 : pcm.length));
             return pcm;
         } catch (Throwable t) {
-            log("FLOW fetch fail " + t);
+            log("FLOW src" + idx + " fail " + t);
             return null;
         }
     }
