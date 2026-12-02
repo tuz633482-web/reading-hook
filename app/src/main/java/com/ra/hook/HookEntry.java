@@ -179,18 +179,23 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static synchronized void writePcm(byte[] dst, int off, int len) {
         byte[] src = pcmData;
         if (src == null || src.length < 2) return;
-        int p = pcmPos % src.length;
+        int p = pcmPos;
+        if (p < 0 || p > src.length) p = 0;
         int n = 0;
-        while (n < len) {
+        while (n < len && p < src.length) {
             int c = Math.min(len - n, src.length - p);
             System.arraycopy(src, p, dst, off + n, c);
             n += c;
-            p = (p + c) % src.length;
+            p += c;
+        }
+        if (n < len) {
+            // 音频已放完，剩余部分补静音，绝不循环重放
+            java.util.Arrays.fill(dst, off + n, off + len, (byte) 0);
         }
         pcmPos = p;
-        if (oneShot && p >= src.length - 2) {
+        if (p >= src.length) {
             injectOn = false;
-            log("INJECT done (oneShot)");
+            log("INJECT done used=" + p + "/" + src.length);
         }
         injCnt++;
         if (injCnt <= 3 || injCnt % 200 == 0)
@@ -749,6 +754,7 @@ private void loadNative() {
             for (int k = 0; k < srcs.length; k++) {
                 byte[] pcm = tryFetch(srcs[k][0], srcs[k][1], word, k);
                 if (pcm != null && pcm.length > 2000) {
+                    pcm = padPcm(pcm);
                     try {
                         java.io.FileOutputStream fo = new java.io.FileOutputStream(cacheFile);
                         fo.write(pcm);
@@ -764,6 +770,14 @@ private void loadNative() {
             log("FLOW fetchPcm err " + t);
             return null;
         }
+    }
+
+    private static byte[] padPcm(byte[] pcm) {
+        int pad = (2560 - (pcm.length % 2560)) % 2560;
+        if (pad == 0) return pcm;
+        byte[] q = new byte[pcm.length + pad];
+        System.arraycopy(pcm, 0, q, 0, pcm.length);
+        return q;
     }
 
     private static String md5(String s) {
