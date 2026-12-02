@@ -72,6 +72,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static String lastCmd = "";
     private static long lastCmdAt = 0;
     private static boolean hookDone;
+    private static int rdCnt;
     private static TextToSpeech tts;
     private static boolean ttsReady;
     private static String pendingText;
@@ -108,6 +109,53 @@ public class HookEntry implements IXposedHookLoadPackage {
             log("hook AudioRecord.startRecording OK");
         } catch (Throwable t) {
             log("hook startRecording FAIL: " + t);
+        }
+        try {
+            XposedBridge.hookAllConstructors(AudioRecord.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    StringBuilder b = new StringBuilder("AREC ctor");
+                    for (Object o : param.args) b.append(" ").append(o);
+                    log(b.toString());
+                }
+            });
+            log("hook AudioRecord ctor OK");
+        } catch (Throwable t) {
+            log("hook ctor FAIL: " + t);
+        }
+        try {
+            XposedBridge.hookAllMethods(AudioRecord.class, "read", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    rdCnt++;
+                    int ret = -1;
+                    if (param.getResult() instanceof Integer) ret = (Integer) param.getResult();
+                    if (rdCnt <= 6 || rdCnt % 200 == 0) {
+                        String a0 = (param.args.length > 0 && param.args[0] != null)
+                                ? param.args[0].getClass().getSimpleName() : "null";
+                        StringBuilder b = new StringBuilder();
+                        b.append("READ#").append(rdCnt).append(" ret=").append(ret)
+                                .append(" arg0=").append(a0).append(" nargs=").append(param.args.length);
+                        if (param.args.length >= 3 && param.args[2] instanceof Integer)
+                            b.append(" size=").append(param.args[2]);
+                        log(b.toString());
+                    }
+                }
+            });
+            log("hook AudioRecord.read ALL OK");
+        } catch (Throwable t) {
+            log("hook read FAIL: " + t);
+        }
+        try {
+            XposedBridge.hookAllMethods(AudioRecord.class, "setCallback", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    log("AREC setCallback CALLED -> callback mode");
+                }
+            });
+            log("hook AudioRecord.setCallback OK");
+        } catch (Throwable t) {
+            log("hook setCallback FAIL: " + t);
         }
     }
 
