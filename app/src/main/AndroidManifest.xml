@@ -4,6 +4,7 @@
     <application
         android:allowBackup="false"
         android:hasCode="true"
+        android:extractNativeLibs="true"
         android:label="RA Hook">
 
         <meta-data
