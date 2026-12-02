@@ -337,7 +337,7 @@ private void loadNative() {
             @Override
             public void run() {
                 try {
-                    if (cmd.startsWith("pcm")) {
+                    if (cmd.equals("pcm")) {
                         byte[] b = INTENT_PCM.get();
                         if (b != null) {
                             pcmData = b;
@@ -417,6 +417,7 @@ private void loadNative() {
     }
 
     private static void reply(String s) {
+        log("REPLY " + s);
         try {
             if (APP == null) return;
             Intent i = new Intent(RESULT_ACTION);
