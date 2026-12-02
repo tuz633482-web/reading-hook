@@ -13,6 +13,8 @@
 typedef struct shadowhook_stub shadowhook_stub_t;
 static int (*sh_init)(int, int);
 static shadowhook_stub_t *(*sh_hook_sym_name)(const char *, const char *, void *, void **);
+static int (*sh_errno)(void);
+static const char *(*sh_msg)(int);
 static int sh_tried = 0, sh_ok = 0;
 
 static int sh_boot(void) {
@@ -27,14 +29,16 @@ static int sh_boot(void) {
     sh_init = (int (*)(int, int)) dlsym(h, "shadowhook_init");
     sh_hook_sym_name = (shadowhook_stub_t *(*)(const char *, const char *, void *, void **))
             dlsym(h, "shadowhook_hook_sym_name");
+    sh_errno = (int (*)(void)) dlsym(h, "shadowhook_get_errno");
+    sh_msg = (const char *(*)(int)) dlsym(h, "shadowhook_to_errmsg");
     if (!sh_init || !sh_hook_sym_name) {
         LOGI("SH dlsym fail init=%p hook=%p", (void *) sh_init, (void *) sh_hook_sym_name);
         return 0;
     }
     int rc = sh_init(0, 0);
-    LOGI("SH init rc=%d", rc);
-    sh_ok = 1;
-    return 1;
+    LOGI("SH init rc=%d msg=%s", rc, (sh_msg && rc) ? sh_msg(rc) : "ok");
+    sh_ok = (rc == 0);
+    return sh_ok;
 }
 
 /* ---- AAudio 录音读取 ---- */
@@ -83,6 +87,8 @@ Java_com_ra_hook_Native_hooks(JNIEnv *env, jclass clazz) {
         return (*env)->NewStringUTF(env, "SH unavailable");
     }
     if (!orig_aaudio_read) {
+        void *h = dlopen("libaaudio.so", RTLD_NOW);
+        LOGI("HOOKS dlopen aa=%p %s", h, h ? "ok" : dlerror());
         void *orig = NULL;
         shadowhook_stub_t *s = sh_hook_sym_name("libaaudio.so", "AAudioStream_read",
                                                 (void *) proxy_aaudio_read, &orig);
@@ -91,6 +97,8 @@ Java_com_ra_hook_Native_hooks(JNIEnv *env, jclass clazz) {
             strncat(status, "AAudio_read=OK ", sizeof(status) - strlen(status) - 1);
         } else {
             strncat(status, "AAudio_read=miss ", sizeof(status) - strlen(status) - 1);
+            LOGI("HOOKS aa miss errno=%d msg=%s", sh_errno ? sh_errno() : -1,
+                 (sh_errno && sh_msg) ? sh_msg(sh_errno()) : "?");
         }
     } else {
         strncat(status, "AAudio_read=dup ", sizeof(status) - strlen(status) - 1);
@@ -133,5 +141,6 @@ Java_com_ra_hook_Native_ping(JNIEnv *env, jclass clazz) {
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     LOGI("JNI_OnLoad rahook pid=%d", getpid());
+    sh_boot();
     return JNI_VERSION_1_6;
 }
