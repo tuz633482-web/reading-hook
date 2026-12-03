@@ -106,6 +106,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         hookAudioRecord();
         hookApplication();
         hookActivity();
+        hookKeepAlive();
     }
 
     /* ---------------- AudioRecord（诊断用，智学网实际走原生录音） ---------------- */
@@ -446,6 +447,9 @@ private void loadNative() {
                     } else if (cmd.equals("inject:off")) {
                         injectOn = false;
                         reply("inject off");
+                    } else if (cmd.startsWith("keepbg")) {
+                        keepBg = !cmd.contains("off");
+                        reply("keepbg=" + keepBg);
                     } else if (cmd.equals("prev")) {
                         navPrev();
                     } else if (cmd.equals("nav")) {
@@ -519,6 +523,37 @@ private void loadNative() {
     }
 
     /* ---------------- Activity 追踪 ---------------- */
+
+    /* ---------------- 后台保活：阻止 H5/WebView 因 onPause 停止 ---------------- */
+    private static volatile boolean keepBg = false;
+
+    private void hookKeepAlive() {
+        try {
+            // 1) Activity.onPause / onStop：keepBg 时直接跳过，让 H5 计时器和
+            //    录音/上传逻辑继续保持运行状态
+            XposedBridge.hookAllMethods(Activity.class, "onPause", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (keepBg) {
+                        log("SKIP onPause " + ((Activity) param.thisObject).getClass().getSimpleName());
+                        param.setResult(null);
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(Activity.class, "onStop", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (keepBg) {
+                        log("SKIP onStop " + ((Activity) param.thisObject).getClass().getSimpleName());
+                        param.setResult(null);
+                    }
+                }
+            });
+            log("hookKeepAlive OK");
+        } catch (Throwable e) {
+            log("hookKeepAlive fail " + e);
+        }
+    }
 
     private void hookActivity() {
         try {
