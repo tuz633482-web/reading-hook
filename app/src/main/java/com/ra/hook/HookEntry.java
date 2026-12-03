@@ -77,6 +77,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static volatile byte[] pcmData;
     private static volatile int pcmPos;
     private static volatile boolean injectOn;
+    private static volatile boolean tailDone;
     private static int injCnt;
     private static volatile boolean oneShot;
     private static final int TTS_TYPE = 2;
@@ -195,8 +196,8 @@ public class HookEntry implements IXposedHookLoadPackage {
             java.util.Arrays.fill(dst, off + n, off + len, (byte) 0);
         }
         pcmPos = p;
-        if (p >= src.length) {
-            injectOn = false;
+        if (p >= src.length && !tailDone) {
+            tailDone = true;
             log("INJECT done used=" + p + "/" + src.length);
         }
         injCnt++;
@@ -445,6 +446,8 @@ private void loadNative() {
                     } else if (cmd.equals("inject:off")) {
                         injectOn = false;
                         reply("inject off");
+                    } else if (cmd.equals("prev")) {
+                        navPrev();
                     } else if (cmd.equals("nav")) {
                         final boolean ok = navToWordPractice();
                         reply(ok ? "nav ok" : "nav fail");
@@ -1049,6 +1052,19 @@ private void loadNative() {
         }
     }
 
+    /** 点「上一题」 */
+    private static void navPrev() {
+        for (int i = 0; i < 3; i++) {
+            if (tapByText("上一题") || tapAt(285, 2274)) {
+                reply("prev ok");
+                sleepMs(1800);
+                return;
+            }
+            sleepMs(400);
+        }
+        reply("prev fail");
+    }
+
     private static boolean tapAt(final int x, final int y) {
         try {
             for (Activity a : new ArrayList<Activity>(ACTS)) {
@@ -1125,20 +1141,22 @@ private void loadNative() {
                     }
                     pcmData = pcm;
                     pcmPos = 0;
+                    tailDone = false;
                     oneShot = true;
                     injectOn = true;
                     if (!clickById("iv_record")) {
                         reply("auto: record btn missing");
                         return;
                     }
-                    int need = pcm.length / 32 + 400; // 16k*2字节/ms => 32B/ms
+                    // 轮询：一直等到模块把整段音频都写完（tailDone）
                     int waited = 0;
-                    while (waited < need && waited < 6000) {
-                        Thread.sleep(50);
-                        waited += 50;
+                    while (waited < 8000 && !tailDone) {
+                        Thread.sleep(40);
+                        waited += 40;
                     }
+                    Thread.sleep(200);   // 尾部静音，避免混进真实麦克风
                     injectOn = false;
-                    Thread.sleep(120);
+                    Thread.sleep(80);
                     if (!tapByText("点击波纹，结束录音")) {
                         reply("auto: stop btn missing");
                     }
