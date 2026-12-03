@@ -823,7 +823,30 @@ private void loadNative() {
     private static boolean tapByText(String text) {
         View v = findViewByText(text);
         if (v == null) return false;
-        // 交给父容器，部分自定义波形控件在父层处理触摸
+        // 优先：屏幕绝对坐标点击（不管节点 clickable 与否都能生效）
+        try {
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            int cx = loc[0] + v.getWidth() / 2;
+            int cy = loc[1] + v.getHeight() / 2;
+            if (v.getWidth() > 0 && v.getHeight() > 0) {
+                boolean ok1 = tapAt(cx, cy);
+                // 有些卡片要连父层一起点，二次尝试父容器中心
+                View par = (v.getParent() instanceof View) ? (View) v.getParent() : null;
+                if (par != null && par.getWidth() > 0 && par.getHeight() > 0) {
+                    int[] pl = new int[2];
+                    par.getLocationOnScreen(pl);
+                    tapAt(pl[0] + par.getWidth() / 2, pl[1] + par.getHeight() / 2);
+                }
+                if (ok1) {
+                    log("TAPBYTEXT " + text + " @" + cx + "," + cy);
+                    return true;
+                }
+            }
+        } catch (Throwable e) {
+            log("TAPBYTEXT coord fail " + e);
+        }
+        // 兜底：原有 View 触摸
         View target = v;
         try {
             if (v.getParent() instanceof View) target = (View) v.getParent();
@@ -1095,8 +1118,13 @@ private void loadNative() {
                 reply("nav already in word page");
                 return true;
             }
-            if (tapByText("在线作业")) {
-                reply("nav tap zxy");
+            boolean tz = false;
+            for (int k = 0; k < 3 && !tz; k++) {
+                tz = tapByText("在线作业");
+                if (!tz) sleepMs(800);
+            }
+            reply("nav online=" + tz + " acts=" + ACTS.size());
+            if (tz) {
                 sleepMs(6000);
                 if (tapByText("作答")) reply("nav tap da");
                 else reply("nav da not found");
@@ -1146,23 +1174,45 @@ private void loadNative() {
     }
 
     private static boolean tapAt(final int x, final int y) {
+        // 第一优先：有窗口焦点的 Activity
         try {
             for (Activity a : new ArrayList<Activity>(ACTS)) {
                 if (!a.hasWindowFocus()) continue;
                 View root = a.getWindow().getDecorView();
-                long now = android.os.SystemClock.uptimeMillis();
-                android.view.MotionEvent d = android.view.MotionEvent.obtain(now, now, 0, x, y, 0);
-                android.view.MotionEvent u = android.view.MotionEvent.obtain(now, now + 60, 1, x, y, 0);
-                root.dispatchTouchEvent(d);
-                root.dispatchTouchEvent(u);
-                d.recycle();
-                u.recycle();
-                return true;
+                if (dispatchTap(root, x, y)) return true;
             }
         } catch (Throwable t) {
-            log("tapAt fail " + t);
+            log("tapAt focus fail " + t);
+        }
+        // 第二优先：没有焦点也照样派发（后台时靠这条）
+        try {
+            for (Activity a : new ArrayList<Activity>(ACTS)) {
+                if (a.isFinishing()) continue;
+                View root = a.getWindow().getDecorView();
+                if (dispatchTap(root, x, y)) {
+                    log("tapAt Nofocus ok " + a.getClass().getSimpleName());
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            log("tapAt nofocus fail " + t);
         }
         return false;
+    }
+
+    private static boolean dispatchTap(View root, int x, int y) {
+        try {
+            long now = android.os.SystemClock.uptimeMillis();
+            android.view.MotionEvent d = android.view.MotionEvent.obtain(now, now, 0, x, y, 0);
+            android.view.MotionEvent u = android.view.MotionEvent.obtain(now, now + 60, 1, x, y, 0);
+            boolean r1 = root.dispatchTouchEvent(d);
+            boolean r2 = root.dispatchTouchEvent(u);
+            d.recycle();
+            u.recycle();
+            return r1 || r2;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     private static void waitWordChange(String oldWord, int timeoutMs) {
