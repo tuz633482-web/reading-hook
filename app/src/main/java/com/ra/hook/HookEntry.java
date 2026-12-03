@@ -69,6 +69,7 @@ public class HookEntry implements IXposedHookLoadPackage {
 
     private static Context APP;
     private static BroadcastReceiver receiver;
+    private static volatile HookEntry INSTANCE;
     private static String lastCmd = "";
     private static long lastCmdAt = 0;
     private static boolean hookDone;
@@ -97,6 +98,7 @@ public class HookEntry implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
+        INSTANCE = this;
         if (!TARGET.equals(lp.packageName)) return;
         log("==== loaded into " + lp.packageName + " proc=" + lp.processName);
 
@@ -347,7 +349,7 @@ private void loadNative() {
                                         if (line.isEmpty()) continue;
                                         log("SOCK <<" + line + ">>");
                                         try {
-                                            dispatch(line);
+                                            if (INSTANCE != null) INSTANCE.dispatch(line);
                                         } catch (Throwable e) {
                                             log("SOCK dispatch fail " + e);
                                         }
@@ -401,7 +403,7 @@ private void loadNative() {
         log("broadcast receiver registered on " + ACTION);
     }
 
-    private static void dispatch(final String cmd) {
+    private void dispatch(final String cmd) {
         Runnable r = new Runnable() {
             @Override
             public void run() {
