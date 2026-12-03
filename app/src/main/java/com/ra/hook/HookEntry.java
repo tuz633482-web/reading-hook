@@ -70,6 +70,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static Context APP;
     private static BroadcastReceiver receiver;
     private static volatile HookEntry INSTANCE;
+    private static volatile ClassLoader HOST_CL;
     private static String lastCmd = "";
     private static long lastCmdAt = 0;
     private static boolean hookDone;
@@ -100,6 +101,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lp) {
         INSTANCE = this;
+        HOST_CL = lp.classLoader;
         if (!TARGET.equals(lp.packageName)) return;
         log("==== loaded into " + lp.packageName + " proc=" + lp.processName);
 
@@ -107,6 +109,7 @@ public class HookEntry implements IXposedHookLoadPackage {
         hookApplication();
         hookActivity();
         hookKeepAlive();
+        hookWebViewPause();
     }
 
     /* ---------------- AudioRecord（诊断用，智学网实际走原生录音） ---------------- */
@@ -526,6 +529,40 @@ private void loadNative() {
 
     /* ---------------- 后台保活：阻止 H5/WebView 因 onPause 停止 ---------------- */
     private static volatile boolean keepBg = false;
+
+    /* ---------------- WebView 保活：后台时不让 H5 计时器停摆 ---------------- */
+    private void hookWebViewPause() {
+        try {
+            XposedHelpers.findAndHookMethod("android.webkit.WebView", HOST_CL,
+                    "onPause", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (keepBg) {
+                                log("SKIP WebView.onPause");
+                                param.setResult(null);
+                            }
+                        }
+                    });
+            log("hook WebView.onPause OK");
+        } catch (Throwable e) {
+            log("hook WebView.onPause fail " + e);
+        }
+        try {
+            XposedHelpers.findAndHookMethod("android.webkit.WebView", HOST_CL,
+                    "pauseTimers", new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (keepBg) {
+                                log("SKIP WebView.pauseTimers");
+                                param.setResult(null);
+                            }
+                        }
+                    });
+            log("hook WebView.pauseTimers OK");
+        } catch (Throwable e) {
+            log("hook WebView.pauseTimers fail " + e);
+        }
+    }
 
     private void hookKeepAlive() {
         try {
@@ -1189,10 +1226,16 @@ private void loadNative() {
                         Thread.sleep(40);
                         waited += 40;
                     }
-                    Thread.sleep(200);   // 尾部静音，避免混进真实麦克风
+                    // 关键：此时 injectOn 仍为 true，writePcm 会把后续全部填静音，
+                    // 真实麦克风一个字节都进不来。先点结束录音，再有关闭注入。
+                    boolean stopped = false;
+                    for (int i = 0; i < 3 && !stopped; i++) {
+                        stopped = tapByText("点击波纹，结束录音");
+                        if (!stopped) Thread.sleep(120);
+                    }
+                    Thread.sleep(250);   // 让「结束」真正生效后再放开
                     injectOn = false;
-                    Thread.sleep(80);
-                    if (!tapByText("点击波纹，结束录音")) {
+                    if (!stopped) {
                         reply("auto: stop btn missing");
                     }
                     String grade = null;
