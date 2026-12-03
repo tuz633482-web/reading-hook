@@ -390,6 +390,10 @@ private void loadNative() {
                     } else if (cmd.equals("nav")) {
                         final boolean ok = navToWordPractice();
                         reply(ok ? "nav ok" : "nav fail");
+                    } else if (cmd.equals("autoall")) {
+                        seriesLeft = -1;
+                        reply("auto start until end");
+                        autoOne(0);
                     } else if (cmd.startsWith("auto")) {
                         try {
                             seriesLeft = cmd.length() > 4 ? Integer.parseInt(cmd.substring(4)) : 0;
@@ -1044,13 +1048,21 @@ private void loadNative() {
                     }
                     String word = findWordText();
                     if (word == null) {
-                        reply("auto: word not found");
+                        reply("auto: no word, section end");
+                        seriesLeft = 0;
                         return;
                     }
                     reply("auto word=" + word);
                     byte[] pcm = fetchPcm(word);
                     if (pcm == null) {
-                        reply("auto: pcm fail");
+                        reply("auto: pcm fail, skip " + word);
+                        if (seriesLeft < 0) {
+                            Thread.sleep(300);
+                            tapByText("下一题");
+                            waitWordChange(word, 12000);
+                            autoOne(0);
+                            return;
+                        }
                         return;
                     }
                     pcmData = pcm;
@@ -1087,9 +1099,9 @@ private void loadNative() {
                     tapByText("下一题");
                     reply("auto next");
                     waitWordChange(word, 12000);
-                    if (seriesLeft > 0) {
-                        seriesLeft--;
-                        reply("auto series left=" + seriesLeft);
+                    if (seriesLeft > 0 || seriesLeft < 0) {
+                        if (seriesLeft > 0) seriesLeft--;
+                        reply("auto series left=" + (seriesLeft < 0 ? "until-end" : seriesLeft));
                         Thread.sleep(400);
                         autoOne(0);
                     }
