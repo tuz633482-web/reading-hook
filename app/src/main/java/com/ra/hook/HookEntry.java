@@ -79,6 +79,7 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static volatile int pcmPos;
     private static volatile boolean injectOn;
     private static volatile boolean tailDone;
+    private static volatile long lastInjectAt = 0L;
     private static int injCnt;
     private static volatile boolean oneShot;
     private static final int TTS_TYPE = 2;
@@ -162,7 +163,14 @@ public class HookEntry implements IXposedHookLoadPackage {
                         int off = (param.args.length > 1 && param.args[1] instanceof Integer)
                                 ? (Integer) param.args[1] : 0;
                         int len = Math.min(ret, dst.length - off);
-                        if (len > 0) writePcm(dst, off, len);
+                        // 节流：16k*2ch 每 1280 字节 ≈ 40ms。若两次写入间隔过短，
+                        // 说明是本帧被多个 read 重载重复回调，必须丢弃，否则音频被快放。
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        int minGap = Math.max(1, (len * 1000) / (16000 * 2) - 8);
+                        if (now - lastInjectAt >= minGap) {
+                            lastInjectAt = now;
+                            if (len > 0) writePcm(dst, off, len);
+                        }
                     }
                 }
             });
