@@ -387,6 +387,9 @@ private void loadNative() {
                     } else if (cmd.equals("inject:off")) {
                         injectOn = false;
                         reply("inject off");
+                    } else if (cmd.equals("nav")) {
+                        final boolean ok = navToWordPractice();
+                        reply(ok ? "nav ok" : "nav fail");
                     } else if (cmd.startsWith("auto")) {
                         try {
                             seriesLeft = cmd.length() > 4 ? Integer.parseInt(cmd.substring(4)) : 0;
@@ -940,6 +943,70 @@ private void loadNative() {
     }
 
     /** 自动完成当前这一题（在后台线程执行） */
+    /** 从任意界面导航到「单词跟读」作答页 */
+    private static boolean navToWordPractice() {
+        for (int round = 0; round < 4; round++) {
+            if (findWordText() != null) {
+                reply("nav already in word page");
+                return true;
+            }
+            if (tapByText("在线作业")) {
+                reply("nav tap zxy");
+                sleepMs(6000);
+                if (tapByText("作答")) reply("nav tap da");
+                else reply("nav da not found");
+                sleepMs(7000);
+                if (tapByText("单词练习")) {
+                    reply("nav tap danci");
+                    sleepMs(4000);
+                }
+                if (tapByText("去作答") || tapAt(540, 2274)) {
+                    reply("nav tap quzuoda");
+                    sleepMs(9000);
+                }
+            } else if (tapByText("去作答") || tapAt(540, 2274)) {
+                reply("nav tap quzuoda2");
+                sleepMs(9000);
+            } else {
+                reply("nav: no anchor");
+                return false;
+            }
+            if (findWordText() != null) {
+                reply("nav reached word page");
+                return true;
+            }
+        }
+        reply("nav failed");
+        return false;
+    }
+
+    private static void sleepMs(int ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean tapAt(final int x, final int y) {
+        try {
+            for (Activity a : new ArrayList<Activity>(ACTS)) {
+                if (!a.hasWindowFocus()) continue;
+                View root = a.getWindow().getDecorView();
+                long now = android.os.SystemClock.uptimeMillis();
+                android.view.MotionEvent d = android.view.MotionEvent.obtain(now, now, 0, x, y, 0);
+                android.view.MotionEvent u = android.view.MotionEvent.obtain(now, now + 60, 1, x, y, 0);
+                root.dispatchTouchEvent(d);
+                root.dispatchTouchEvent(u);
+                d.recycle();
+                u.recycle();
+                return true;
+            }
+        } catch (Throwable t) {
+            log("tapAt fail " + t);
+        }
+        return false;
+    }
+
     private static void waitWordChange(String oldWord, int timeoutMs) {
         int waited = 0;
         while (waited < timeoutMs) {
