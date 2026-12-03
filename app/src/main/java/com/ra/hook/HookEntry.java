@@ -401,7 +401,7 @@ private void loadNative() {
         log("broadcast receiver registered on " + ACTION);
     }
 
-    private void dispatch(final String cmd) {
+    private static void dispatch(final String cmd) {
         Runnable r = new Runnable() {
             @Override
             public void run() {
